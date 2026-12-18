@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AST RAG Code Atlas — Hybrid BM25 + Vector + AST Chat</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="24" height="24" rx="6" fill="#1D4ED8" />
+          <circle cx="9" cy="10" r="2.4" fill="#FFFFFF" />
+          <circle cx="19" cy="9" r="2.4" fill="#93C5FD" />
+          <circle cx="14" cy="19" r="2.6" fill="#FFFFFF" />
+          <path d="M11 11.4L13.1 16.8M17.4 11L15.1 16.8M11.3 9.7L16.6 9.2" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+        <div class="brand-text">
+          <span class="brand-name">AST RAG Code Atlas</span>
+          <span class="brand-sub">Hybrid BM25 + Qdrant Vector + AST Graph</span>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="repo-picker">
+          <label for="repoSelect" class="sr-only">Active repository</label>
+          <select id="repoSelect" class="select-input" title="Indexed codebase"></select>
+          <button id="openIndexModalBtn" class="btn btn-secondary" type="button">
+            Index Git URL
+          </button>
+        </div>
+
+        <div class="mode-switch" role="group" aria-label="Retrieval mode">
+          <button type="button" class="mode-btn active" data-mode="hybrid">Hybrid RRF</button>
+          <button type="button" class="mode-btn" data-mode="vector">Vector</button>
+          <button type="button" class="mode-btn" data-mode="bm25">BM25</button>
+          <button type="button" class="mode-btn" data-mode="ast">AST</button>
+        </div>
+
+        <button id="openSettingsBtn" class="btn btn-ghost" type="button" title="Configure LLM provider">
+          <span class="status-dot" id="providerDot"></span>
+          <span id="providerLabel">Grounded AST</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Two-Pane Engineering Workbench -->
+    <main class="workbench">
+      <!-- Left: Chat Conversation -->
+      <section class="chat-pane" aria-label="Codebase chat">
+        <div id="messagesContainer" class="messages-scroll">
+          <!-- Populated dynamically with either empty-state overview or conversation turns -->
+        </div>
+
+        <form id="chatForm" class="composer" autocomplete="off">
+          <div class="composer-input-wrap">
+            <textarea
+              id="questionInput"
+              rows="2"
+              placeholder="Ask about LangGraph — or paste any GitHub URL (with or without a question) to ephemerally clone, build AST RAG, and chat..."
+              required
+            ></textarea>
+            <button id="sendBtn" class="btn btn-primary send-btn" type="submit">
+              Ask
+            </button>
+          </div>
+          <div class="composer-footer">
+            <div class="composer-options">
+              <label class="inline-opt">
+                Top chunks
+                <select id="topKSelect" class="select-mini">
+                  <option value="4">4</option>
+                  <option value="6" selected>6</option>
+                  <option value="8">8</option>
+                  <option value="10">10</option>
+                </select>
+              </label>
+              <label class="inline-opt checkbox-opt">
+                <input type="checkbox" id="expandGraphToggle" checked />
+                1-hop AST expand
+              </label>
+              <label class="inline-opt checkbox-opt">
+                <input type="checkbox" id="includeTestsToggle" />
+                Include tests
+              </label>
+            </div>
+            <div class="composer-actions">
+              <span class="context-guarantee" title="Cloned git repos are deleted immediately after AST indexing and are never stuffed into prompt context">
+                Only top-K chunks enter prompt context
+              </span>
+              <button id="clearChatBtn" class="btn-link" type="button">New chat</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <!-- Right: Retrieval, AST Call Graph & Prompt Context Inspector -->
+      <aside class="inspector-pane" aria-label="Retrieval and AST evidence inspector">
+        <div class="inspector-header">
+          <div class="tab-bar" role="tablist">
+            <button type="button" class="tab-btn active" data-tab="chunks" role="tab" aria-selected="true">
+              Retrieved chunks <span id="chunkCountBadge" class="count-pill">0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="graph" role="tab" aria-selected="false">
+              AST graph
+            </button>
+            <button type="button" class="tab-btn" data-tab="kv" role="tab" aria-selected="false">
+              Prompt context (KV)
+            </button>
+          </div>
+          <div id="contextBudgetBar" class="context-budget hidden"></div>
+        </div>
+
+        <div id="tabChunks" class="inspector-body active">
+          <div class="inspector-empty">
+            <p class="empty-title">Hybrid retrieval evidence appears here</p>
+            <p class="empty-desc">
+              Every answer shows the exact AST chunks pulled from Qdrant Vector DB, SQLite FTS5 BM25, and the AST call/type graph — with per-signal scores and clickable citations.
+            </p>
+          </div>
+        </div>
+
+        <div id="tabGraph" class="inspector-body">
+          <div id="graphCanvasWrap" class="graph-wrap">
+            <div class="inspector-empty">
+              <p class="empty-title">AST call &amp; inheritance subgraph</p>
+              <p class="empty-desc">
+                Ask a question to inspect the 1-hop call hierarchy, inheritance edges, and confidence tags around the retrieved symbols.
+              </p>
+            </div>
+          </div>
+          <div id="graphNodeDetail" class="graph-detail hidden"></div>
+        </div>
+
+        <div id="tabKv" class="inspector-body">
+          <div class="kv-header-note">
+            Exact PagedAttention KV-Cache context packet sent to the model. Notice only the retrieved top-K AST chunks are included — never the full git repository.
+          </div>
+          <pre id="kvPacketCode" class="kv-pre">Ask a question to inspect the prompt context packet.</pre>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Modal: Index Git Repository -->
+  <div id="indexModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="indexModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="indexModalTitle">Clone &amp; build AST RAG from Git URL</h2>
+        <button type="button" class="icon-close" data-close-modal="indexModal" aria-label="Close">&times;</button>
+      </div>
+      <p class="modal-note">
+        The repository is shallow-cloned into an ephemeral temporary folder, parsed into AST chunks, stored in Qdrant + SQLite BM25, and the temporary git clone is immediately deleted from disk. You can also paste any GitHub URL directly into the chat box.
+      </p>
+      <form id="indexRepoForm" class="modal-form">
+        <label class="field">
+          <span>Git repository URL</span>
+          <input
+            type="url"
+            id="indexRepoUrl"
+            placeholder="https://github.com/langchain-ai/langgraph"
+            required
+          />
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>Custom name (optional)</span>
+            <input type="text" id="indexRepoName" placeholder="auto from URL" />
+          </label>
+          <label class="field">
+            <span>Embedding provider</span>
+            <select id="indexEmbProvider">
+              <option value="tfidf" selected>Offline TF-IDF (zero-key)</option>
+              <option value="sentence-transformers">Sentence-Transformers</option>
+              <option value="openai">OpenAI Embeddings</option>
+              <option value="ollama">Ollama Local</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>Priority paths (optional, comma-separated)</span>
+          <input
+            type="text"
+            id="indexPriorityPaths"
+            placeholder="e.g. libs/langgraph/langgraph, src"
+          />
+        </label>
+        <div id="indexProgressBox" class="progress-box hidden">
+          <div class="spinner"></div>
+          <span id="indexProgressText">Starting ephemeral clone...</span>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close-modal="indexModal">Cancel</button>
+          <button type="submit" id="startIndexBtn" class="btn btn-primary">Clone &amp; index</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: LLM Settings -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="settingsModalTitle">Chat model settings</h2>
+        <button type="button" class="icon-close" data-close-modal="settingsModal" aria-label="Close">&times;</button>
+      </div>
+      <p class="modal-note">
+        Retrieval always uses your local Qdrant Vector DB + SQLite FTS5 BM25 + AST Knowledge Graph. Choose how answers are synthesized over the retrieved chunks. Session keys stay in server memory only.
+      </p>
+      <form id="settingsForm" class="modal-form">
+        <div class="field-row">
+          <label class="field">
+            <span>LLM provider</span>
+            <select id="settingsProvider">
+              <option value="auto">Auto (use configured key or Grounded AST)</option>
+              <option value="grounded">Grounded AST Synthesizer (zero-key local)</option>
+              <option value="openai">OpenAI / OpenAI-compatible</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="anthropic">Anthropic Claude</option>
+              <option value="ollama">Ollama (local)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Model override (optional)</span>
+            <input type="text" id="settingsModel" placeholder="e.g. gpt-4o-mini, gemini-2.5-flash" />
+          </label>
+        </div>
+        <label class="field">
+          <span>OpenAI API key <em id="openaiStatus" class="field-hint"></em></span>
+          <input type="password" id="settingsOpenaiKey" placeholder="sk-..." autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>OpenAI-compatible Base URL</span>
+          <input type="text" id="settingsOpenaiBase" placeholder="https://api.openai.com/v1" />
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>Gemini API key <em id="geminiStatus" class="field-hint"></em></span>
+            <input type="password" id="settingsGeminiKey" placeholder="AIza..." autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>Anthropic API key <em id="anthropicStatus" class="field-hint"></em></span>
+            <input type="password" id="settingsAnthropicKey" placeholder="sk-ant-..." autocomplete="off" />
+          </label>
+        </div>
+        <label class="field">
+          <span>Ollama host</span>
+          <input type="text" id="settingsOllamaHost" placeholder="http://localhost:11434" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close-modal="settingsModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
