@@ -571,9 +571,6 @@ async function submitQuestion() {
   const turn = createAssistantTurn();
   pushStage(turn.stageLog, "Preparing hybrid AST + BM25 + Qdrant request...");
 
-  let answerBuffer = "";
-  let finalMeta = null;
-
   try {
     const res = await fetch("/api/chat/stream", {
       method: "POST",
@@ -598,6 +595,16 @@ async function submitQuestion() {
     const decoder = new TextDecoder();
     let sseBuffer = "";
 
+    let answerBuffer = "";
+    let finalMeta = null;
+    let renderScheduled = false;
+
+    const flushMarkdown = () => {
+      renderScheduled = false;
+      turn.content.innerHTML = renderMarkdown(answerBuffer);
+      $("messagesContainer").scrollTop = $("messagesContainer").scrollHeight;
+    };
+
     const handleEvent = (eventType, data) => {
       if (eventType === "status") {
         pushStage(turn.stageLog, data.stage);
@@ -614,8 +621,10 @@ async function submitQuestion() {
         renderContextBudget(data.context_stats);
       } else if (eventType === "token") {
         answerBuffer += data.text || "";
-        turn.content.innerHTML = renderMarkdown(answerBuffer);
-        $("messagesContainer").scrollTop = $("messagesContainer").scrollHeight;
+        if (!renderScheduled) {
+          renderScheduled = true;
+          requestAnimationFrame(flushMarkdown);
+        }
       } else if (eventType === "done") {
         finalMeta = data;
       } else if (eventType === "error") {
@@ -644,6 +653,10 @@ async function submitQuestion() {
       }
     }
 
+    if (answerBuffer) {
+      turn.content.innerHTML = renderMarkdown(answerBuffer);
+      $("messagesContainer").scrollTop = $("messagesContainer").scrollHeight;
+    }
     turn.stageLog.querySelectorAll(".stage-item.active").forEach((el) => el.classList.remove("active"));
     turn.content.querySelectorAll(".cite-pill").forEach((pill) => {
       pill.addEventListener("click", () => focusCitation(Number(pill.dataset.cite)));

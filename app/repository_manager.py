@@ -179,14 +179,8 @@ class RepositoryManager:
         existed = idx.exists()
         if existed:
             shutil.rmtree(idx, onerror=_handle_remove_readonly)
-        # Also remove Qdrant collection if present
-        from app.vector_store import _collection_name
-
-        cname = _collection_name(repo_name)
-        with self.vector_store._lock:
-            if self.vector_store.client.collection_exists(cname):
-                self.vector_store.client.delete_collection(cname)
-                existed = True
+        if self.vector_store.delete_repository(repo_name):
+            existed = True
         for fn in self._on_repo_indexed:
             fn(repo_name)
         return existed
@@ -242,7 +236,7 @@ class RepositoryManager:
                     report(f"Cloning {clone_url} into ephemeral temp directory...")
                     temp_clone = Path(tempfile.mkdtemp(prefix="ast_rag_ephemeral_"))
                     proc = subprocess.run(
-                        ["git", "clone", "--depth", "1", "--single-branch", clone_url, str(temp_clone)],
+                        ["git", "clone", "--depth", "1", "--no-tags", "--single-branch", clone_url, str(temp_clone)],
                         capture_output=True,
                         text=True,
                         timeout=300,

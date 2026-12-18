@@ -219,6 +219,22 @@ def test_hybrid_ast_bm25_qdrant_pipeline_and_prompt_isolation(tmp_path: Path):
     finally:
         vstore.close()
 
+    # 6. Verify fast Qdrant .npz snapshot persists across restarts cleanly
+    vstore_reloaded = QdrantVectorStore(local_path=settings.qdrant_local_path)
+    try:
+        assert vstore_reloaded.count("mini-langgraph") == summary.chunk_count
+        mgr2 = RepositoryManager(settings=settings, vector_store=vstore_reloaded)
+        eng2 = HybridRAGEngine(repo_manager=mgr2, vector_store=vstore_reloaded)
+        reloaded_chunks, _, _, _, _ = eng2.retrieve(
+            repo_name="mini-langgraph",
+            query="StateGraph compile Pregel",
+            mode="vector",
+            top_k=3,
+        )
+        assert reloaded_chunks and reloaded_chunks[0].scores.vector_score > 0
+    finally:
+        vstore_reloaded.close()
+
 
 def test_ephemeral_git_clone_is_deleted_immediately(tmp_path: Path, monkeypatch):
     """Prove that remote-style git cloning deletes its temporary directory right after indexing."""

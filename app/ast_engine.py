@@ -105,7 +105,7 @@ def tokenize_code_and_text(text: str) -> list[str]:
 
 
 def embed_tfidf_batch(texts: list[str], dim: int = 256) -> tuple[list[list[float]], dict[str, float]]:
-    """Zero-dependency deterministic dense L2-normalized TF-IDF hashed-projection embeddings."""
+    """Fast deterministic dense L2-normalized TF-IDF hashed-projection embeddings (pre-hashed vocab)."""
     doc_tokens = [tokenize_code_and_text(t) for t in texts]
     n_docs = max(1, len(doc_tokens))
     df: Counter[str] = Counter()
@@ -114,20 +114,27 @@ def embed_tfidf_batch(texts: list[str], dim: int = 256) -> tuple[list[list[float
             df[t] += 1
     idf = {t: round(math.log((n_docs + 1.0) / (c + 1.0)) + 1.0, 4) for t, c in df.items()}
 
+    # Pre-hash each unique vocabulary token once instead of hashing per occurrence across all chunks
+    tok_proj: dict[str, tuple[int, float]] = {}
+    for tok, w_idf in idf.items():
+        h = int(hashlib.blake2b(tok.encode("utf-8"), digest_size=8).hexdigest(), 16)
+        idx = h % dim
+        sign = 1.0 if ((h >> 8) & 1) == 0 else -1.0
+        tok_proj[tok] = (idx, sign * w_idf)
+
     vectors: list[list[float]] = []
     for toks in doc_tokens:
         vec = [0.0] * dim
-        tf = Counter(toks)
-        total = max(1, len(toks))
-        for tok, cnt in tf.items():
-            w = (cnt / total) * idf.get(tok, 1.0)
-            h = int(hashlib.blake2b(tok.encode("utf-8"), digest_size=8).hexdigest(), 16)
-            idx = h % dim
-            sign = 1.0 if ((h >> 8) & 1) == 0 else -1.0
-            vec[idx] += sign * w
-        norm = math.sqrt(sum(v * v for v in vec))
-        if norm > 1e-12:
-            vec = [round(v / norm, 5) for v in vec]
+        if toks:
+            tf = Counter(toks)
+            inv_total = 1.0 / len(toks)
+            for tok, cnt in tf.items():
+                idx, signed_idf = tok_proj[tok]
+                vec[idx] += (cnt * inv_total) * signed_idf
+            norm = math.sqrt(sum(v * v for v in vec))
+            if norm > 1e-12:
+                inv_norm = 1.0 / norm
+                vec = [round(v * inv_norm, 5) for v in vec]
         vectors.append(vec)
     return vectors, idf
 
@@ -515,13 +522,18 @@ def detect_communities(
     for cid, (lbl, members) in enumerate(sorted_groups):
         for m in members:
             node_to_cid[m] = cid
-        internal_edges = sum(
-            1 for e in edges if node_to_cid.get(e["source"]) == cid and node_to_cid.get(e["target"]) == cid
-        )
+
+    internal_edge_counts: Counter[int] = Counter()
+    for e in edges:
+        c_src = node_to_cid.get(e["source"])
+        if c_src is not None and c_src == node_to_cid.get(e["target"]):
+            internal_edge_counts[c_src] += 1
+
+    for cid, (lbl, members) in enumerate(sorted_groups):
         possible = max(1, len(members) * (len(members) - 1) / 2)
         communities[cid] = {
             "id": cid, "label": lbl, "size": len(members),
-            "cohesion": round(min(1.0, internal_edges / possible), 3),
+            "cohesion": round(min(1.0, internal_edge_counts[cid] / possible), 3),
             "sample_nodes": members[:6],
         }
     return node_to_cid, communities
@@ -674,25 +686,35 @@ def build_full_rag_index(
                 "source": src, "target": tgt, "relation": relation, "confidence": confidence, "line": line,
             })
 
+    file_imported_dots: dict[str, tuple[str, ...]] = {
+        rf: tuple(tok for tok in toks if "." in tok)
+        for rf, toks in file_imported_tokens.items()
+    }
+
     for caller_id, callee_name, line, base_conf in raw_calls:
         if caller_id not in by_id or callee_name in BUILTIN_NOISE:
             continue
         caller = by_id[caller_id]
         caller_file = caller["file"]
         caller_fam = caller["lang_family"]
+        raw_cands = by_name.get(callee_name)
+        if not raw_cands:
+            continue
+        # Cap candidate fanout on ultra-common method names like get/run/invoke to avoid O(N^2) blowup
         candidates = [
-            tid for tid in by_name.get(callee_name, [])
+            tid for tid in raw_cands[:25]
             if tid != caller_id and by_id[tid]["lang_family"] == caller_fam
         ]
         if not candidates:
             continue
 
         imp_toks = file_imported_tokens.get(caller_file, set())
+        imp_dots = file_imported_dots.get(caller_file, ())
         imported_matches = [
             tid for tid in candidates
             if by_id[tid]["file"] == caller_file
             or by_id[tid]["module"] in imp_toks
-            or any(tid.endswith("." + tok) or tok in tid for tok in imp_toks if "." in tok)
+            or (imp_dots and any(tok in tid for tok in imp_dots))
         ]
         if imported_matches:
             selected = imported_matches[:2]

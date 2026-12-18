@@ -234,9 +234,9 @@ class ChatService:
         return synthesize_grounded_answer(question, repo_name, chunks, mode), "grounded", model
 
     def stream_tokens(self, answer: str) -> Iterator[str]:
-        """Yield smooth word/line chunks for SSE streaming."""
-        for token in re.findall(r"\S+\s*|\n+", answer):
-            yield token
+        """Yield clean line-sized chunks for responsive, low-overhead SSE streaming."""
+        for line in answer.splitlines(keepends=True):
+            yield line
 
     @staticmethod
     def _call_openai(
