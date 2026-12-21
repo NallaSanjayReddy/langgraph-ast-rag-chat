@@ -1,14 +1,48 @@
 #!/usr/bin/env python3
 """Launch the LangGraph Hybrid AST + BM25 + Qdrant RAG Chat localhost server."""
+from __future__ import annotations
+
 import os
+import subprocess
 import sys
-import uvicorn
-from dotenv import load_dotenv
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+
+
+def _reexec_in_venv_if_available() -> None:
+    """If invoked with global Python while a local .venv exists, re-run seamlessly inside .venv."""
+    candidates = [
+        ROOT / ".venv" / "Scripts" / "python.exe",
+        ROOT / ".venv" / "bin" / "python",
+    ]
+    current = Path(sys.executable).resolve()
+    for venv_py in candidates:
+        if venv_py.exists() and venv_py.resolve() != current:
+            raise SystemExit(subprocess.call([str(venv_py), str(Path(__file__).resolve()), *sys.argv[1:]]))
+
+
+try:
+    import uvicorn
+    from dotenv import load_dotenv
+except ModuleNotFoundError as exc:
+    _reexec_in_venv_if_available()
+    print(
+        f"Missing dependency ({exc.name}). Run:\n"
+        f"  .venv\\Scripts\\python.exe run.py\n"
+        f"or install dependencies with:\n"
+        f"  pip install -r requirements.txt",
+        file=sys.stderr,
+    )
+    raise SystemExit(1) from None
 
 load_dotenv()
 
 
 def main() -> None:
+    if "--check" in sys.argv:
+        print(f"OK: running with {sys.executable} (uvicorn {uvicorn.__version__})")
+        return
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(line_buffering=True)
