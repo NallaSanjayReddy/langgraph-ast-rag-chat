@@ -480,7 +480,7 @@ function renderAstSubgraph(subgraph) {
       return `
         <g class="graph-node" data-node-id="${escHtml(n.id)}" style="cursor:pointer;">
           <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r}" fill="${fill}" stroke="#ffffff" stroke-width="2" />
-          <text x="${(p.x + r + 5).toFixed(1)}" y="${(p.y + 4).toFixed(1)}" font-size="11" font-family="IBM Plex Mono, monospace" fill="#0f172a">${escHtml(lbl)}</text>
+          <text x="${(p.x + r + 5).toFixed(1)}" y="${(p.y + 4).toFixed(1)}" font-size="11" font-family="Cascadia Code, Consolas, monospace" fill="#0f172a">${escHtml(lbl)}</text>
         </g>
       `;
     })
@@ -597,10 +597,10 @@ async function submitQuestion() {
 
     let answerBuffer = "";
     let finalMeta = null;
-    let renderScheduled = false;
+    let rafId = null;
 
     const flushMarkdown = () => {
-      renderScheduled = false;
+      rafId = null;
       turn.content.innerHTML = renderMarkdown(answerBuffer);
       $("messagesContainer").scrollTop = $("messagesContainer").scrollHeight;
     };
@@ -621,9 +621,8 @@ async function submitQuestion() {
         renderContextBudget(data.context_stats);
       } else if (eventType === "token") {
         answerBuffer += data.text || "";
-        if (!renderScheduled) {
-          renderScheduled = true;
-          requestAnimationFrame(flushMarkdown);
+        if (rafId === null) {
+          rafId = requestAnimationFrame(flushMarkdown);
         }
       } else if (eventType === "done") {
         finalMeta = data;
@@ -632,35 +631,44 @@ async function submitQuestion() {
       }
     };
 
+    const processSseBlock = (block) => {
+      if (!block.trim()) return;
+      let evt = "message";
+      const dataLines = [];
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (!rawLine || rawLine.startsWith(":")) continue;
+        if (rawLine.startsWith("event:")) evt = rawLine.slice(6).trim();
+        else if (rawLine.startsWith("data:")) dataLines.push(rawLine.slice(5).trim());
+      }
+      if (dataLines.length > 0) {
+        handleEvent(evt, JSON.parse(dataLines.join("\n")));
+      }
+    };
+
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       sseBuffer += decoder.decode(value, { stream: true });
-      const blocks = sseBuffer.split("\n\n");
+      const blocks = sseBuffer.split(/\r?\n\r?\n/);
       sseBuffer = blocks.pop() || "";
-
       for (const block of blocks) {
-        if (!block.trim() || block.startsWith(":")) continue;
-        let evt = "message";
-        let dataStr = "";
-        for (const line of block.split("\n")) {
-          if (line.startsWith("event:")) evt = line.slice(6).trim();
-          else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
-        }
-        if (dataStr) {
-          handleEvent(evt, JSON.parse(dataStr));
-        }
+        processSseBlock(block);
       }
     }
+    sseBuffer += decoder.decode();
+    if (sseBuffer.trim()) {
+      processSseBlock(sseBuffer);
+    }
 
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
     if (answerBuffer) {
       turn.content.innerHTML = renderMarkdown(answerBuffer);
       $("messagesContainer").scrollTop = $("messagesContainer").scrollHeight;
     }
     turn.stageLog.querySelectorAll(".stage-item.active").forEach((el) => el.classList.remove("active"));
-    turn.content.querySelectorAll(".cite-pill").forEach((pill) => {
-      pill.addEventListener("click", () => focusCitation(Number(pill.dataset.cite)));
-    });
 
     if (finalMeta) {
       const t = finalMeta.timing_ms || {};
@@ -829,13 +837,31 @@ function wireEvents() {
     });
   });
 
+  $("messagesContainer").addEventListener("click", (e) => {
+    const pill = e.target.closest(".cite-pill");
+    if (pill) {
+      focusCitation(Number(pill.dataset.cite));
+    }
+  });
+
   $("indexRepoForm").addEventListener("submit", handleIndexModalSubmit);
   $("settingsForm").addEventListener("submit", handleSettingsSubmit);
 }
 
 async function init() {
   wireEvents();
-  await Promise.all([fetchRepos(), fetchSettings()]);
+  try {
+    await Promise.all([fetchRepos(), fetchSettings()]);
+  } catch (err) {
+    $("messagesContainer").innerHTML = `
+      <div class="welcome-block">
+        <h1 class="welcome-title">Cannot reach the local AST RAG API</h1>
+        <p class="welcome-desc">
+          Start the server with <code>python run.py</code> (or <code>.\\start.ps1</code>) and reload this page. Details: <code>${escHtml(err.message)}</code>
+        </p>
+      </div>
+    `;
+  }
 }
 
 init();
