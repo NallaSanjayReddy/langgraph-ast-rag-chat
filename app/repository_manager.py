@@ -195,6 +195,7 @@ class RepositoryManager:
         embedding_dim: int | None = None,
         chunk_strategy: str = "hybrid",
         incremental: bool = True,
+        include_tests: bool = False,
         progress_cb: Callable[[str], None] | None = None,
     ) -> RepoSummary:
         """
@@ -275,6 +276,7 @@ class RepositoryManager:
                     priority_paths=resolved_priority,
                     exclude_dirs=excl,
                     prev_manifest=prev_manifest,
+                    include_tests=include_tests,
                 )
 
                 if not bundle["chunks"]:
@@ -324,6 +326,7 @@ class RepositoryManager:
         embedding_dim: int | None = None,
         chunk_strategy: str = "hybrid",
         incremental: bool = True,
+        include_tests: bool = False,
     ) -> IndexingJobStatus:
         _, inferred = normalize_git_url(repo_url)
         slug = (repo_name or inferred).strip().lower()
@@ -354,6 +357,7 @@ class RepositoryManager:
                     embedding_dim=embedding_dim,
                     chunk_strategy=chunk_strategy,
                     incremental=incremental,
+                    include_tests=include_tests,
                     progress_cb=on_stage,
                 )
                 with self._jobs_lock:

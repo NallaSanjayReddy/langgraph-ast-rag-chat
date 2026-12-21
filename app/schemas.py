@@ -161,6 +161,7 @@ class IndexRepoRequest(BaseModel):
     embedding_dim: int = Field(default=256, ge=32, le=3072)
     chunk_strategy: Literal["hybrid", "function", "class", "file"] = "hybrid"
     incremental: bool = True
+    include_tests: bool = False
 
 
 class GodNode(BaseModel):

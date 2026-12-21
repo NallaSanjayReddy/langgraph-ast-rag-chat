@@ -161,12 +161,20 @@ def test_hybrid_ast_bm25_qdrant_pipeline_and_prompt_isolation(tmp_path: Path):
         mgr = RepositoryManager(settings=settings, vector_store=vstore)
         engine = HybridRAGEngine(repo_manager=mgr, vector_store=vstore)
 
+        # Default production-first indexing skips tests/ for speed
         summary = mgr.index_repository(str(sample_repo), repo_name="mini-langgraph")
-        assert summary.files_scanned == 5
+        assert summary.files_scanned == 4
         assert summary.chunk_count >= 10
         assert summary.vector_count == summary.chunk_count
         assert summary.graph_edges > 0
         assert vstore.count("mini-langgraph") == summary.chunk_count
+
+        # Opt-in include_tests=True scans test files and maps test traceability
+        summary_with_tests = mgr.index_repository(
+            str(sample_repo), repo_name="mini-langgraph-with-tests", include_tests=True
+        )
+        assert summary_with_tests.files_scanned == 5
+        assert summary_with_tests.chunk_count > summary.chunk_count
 
         # 1. Hybrid RRF retrieval (Vector + BM25 + AST + 1-hop graph)
         chunks, subgraph, kv_packet, ctx_stats, timings = engine.retrieve(

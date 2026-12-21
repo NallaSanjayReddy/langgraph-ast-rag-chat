@@ -33,6 +33,7 @@ def main() -> None:
         default=settings.embedding_provider,
     )
     parser.add_argument("--embedding-dim", type=int, default=settings.embedding_dim)
+    parser.add_argument("--include-tests", action="store_true", help="Also index test files (slower; off by default)")
     args = parser.parse_args()
 
     priority = [p.strip() for p in args.priority_paths.split(",") if p.strip()] or None
@@ -52,6 +53,7 @@ def main() -> None:
             exclude_dirs=excludes,
             embedding_provider=args.embedding_provider,
             embedding_dim=args.embedding_dim,
+            include_tests=args.include_tests,
             progress_cb=lambda msg: print(f"  [index] {msg}", flush=True),
         )
         print(

@@ -33,7 +33,7 @@ flowchart LR
 
 - **Paste Any Git URL Directly in Chat:** Send `https://github.com/langchain-ai/langgraph How does StateGraph compile into Pregel?` (or just a repo URL) directly in the chat box. The server clones it ephemerally, indexes AST symbols + Qdrant dual vectors + BM25 FTS5, deletes the temporary clone, strips the URL from prompt context, and streams the grounded answer.
 - **3-Way Hybrid Search (RRF):**
-  1. **Qdrant Vector Database (`app/vector_store.py`):** Dual named cosine vectors per AST chunk (`nlp` documentation/structure + `code` source implementation). Runs **embedded on local disk with zero Docker required**, or connects to a Qdrant server via `QDRANT_URL`.
+  1. **Qdrant Vector Database (`app/vector_store.py`):** Dual named cosine vectors per AST chunk (`nlp` documentation/structure + `code` source implementation). Runs **embedded locally with zero Docker required** (in-memory Qdrant + fast `float32` `.npz` disk snapshots for sub-second upserts), or connects to a Qdrant server via `QDRANT_URL`.
   2. **SQLite FTS5 BM25 (`app/bm25_store.py`):** Column-weighted BM25 with camelCase/PascalCase/snake_case identifier expansion so natural-language queries match exact symbol names (`StateGraph`, `add_conditional_edges`, `BaseCheckpointSaver`).
   3. **AST Structural & Knowledge Graph (`app/ast_engine.py`, `app/hybrid_rag.py`):** Exact symbol/signature scoring, graph centrality bonus, and optional 1-hop `EXTRACTED` caller/callee/inheritance expansion.
 - **Transparent Evidence & Prompt Context Inspector:**
@@ -62,7 +62,7 @@ python -m venv .venv
 
 pip install -r requirements.txt
 
-# 3. (Optional) Pre-index LangGraph from GitHub (ephemeral clone deleted automatically)
+# 3. (Optional) Pre-index LangGraph from GitHub (ephemeral clone deleted automatically; skips tests/ by default for speed — pass --include-tests to index test suites too)
 python scripts/index_langgraph.py --repo https://github.com/langchain-ai/langgraph
 
 # 4. Launch localhost chat server

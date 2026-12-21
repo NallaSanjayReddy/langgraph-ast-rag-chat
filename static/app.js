@@ -721,6 +721,7 @@ async function handleIndexModalSubmit(e) {
         repo_name: repoName,
         priority_paths: priorityPaths,
         embedding_provider: embProvider,
+        include_tests: $("indexIncludeTests").checked,
       }),
     });
     const job = await res.json();

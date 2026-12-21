@@ -51,6 +51,17 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        def _warm_default_repo():
+            try:
+                repos = repo_manager.list_repos()
+                if repos:
+                    target = next((r.name for r in repos if r.name == settings.default_repo_name), repos[0].name)
+                    rag_engine._load(target)
+                    vector_store.count(target)
+            except Exception:
+                pass
+
+        threading.Thread(target=_warm_default_repo, daemon=True).start()
         yield
         vector_store.close()
 
@@ -123,6 +134,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             embedding_dim=req.embedding_dim,
             chunk_strategy=req.chunk_strategy,
             incremental=req.incremental,
+            include_tests=req.include_tests,
         )
 
     @app.get("/api/jobs/{job_id}", response_model=IndexingJobStatus)
@@ -225,6 +237,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 new_summary = repo_manager.index_repository(
                     repo_url=detected_url,
                     repo_name=detected_slug,
+                    include_tests=req.include_tests,
                     progress_cb=progress_cb,
                 )
                 index_ms = round((time.perf_counter() - ti) * 1000, 2)

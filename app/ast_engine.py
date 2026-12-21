@@ -20,6 +20,7 @@ import math
 import os
 import re
 import urllib.request
+import warnings
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -264,7 +265,9 @@ def parse_python_file(rel_path: str, source: str, is_test: bool):
     symbols, calls, imports = [], [], []
     lines = source.splitlines()
     try:
-        tree = ast.parse(source, filename=rel_path)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(source, filename=rel_path)
     except SyntaxError:
         return symbols, calls, imports
 
@@ -571,10 +574,12 @@ def build_full_rag_index(
     priority_paths: list[str] | None = None,
     exclude_dirs: set[str] | None = None,
     prev_manifest: dict[str, str] | None = None,
+    include_tests: bool = False,
 ) -> dict:
     """Scan a repository, parse AST chunks, build Knowledge Graph, KV pages, and dual vectors."""
     priority_paths = [p.strip().strip("/") for p in (priority_paths or []) if p.strip()]
-    skip_dirs = DEFAULT_SKIP_DIRS | (exclude_dirs or set())
+    test_dir_names = {"tests", "test", "__tests__", "testing"} if not include_tests else set()
+    skip_dirs = DEFAULT_SKIP_DIRS | (exclude_dirs or set()) | test_dir_names
 
     all_symbols, raw_calls = [], []
     file_imports: dict[str, list[tuple[str, int]]] = defaultdict(list)
@@ -596,6 +601,8 @@ def build_full_rag_index(
                 or fname.lower().endswith("_test.py")
                 or "spec" in fname.lower()
             )
+            if is_test and not include_tests:
+                continue
             try:
                 source = fpath.read_text(encoding="utf-8", errors="ignore")
             except Exception:
