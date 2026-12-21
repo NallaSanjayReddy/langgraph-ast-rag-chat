@@ -387,7 +387,7 @@ function renderRetrievedChunks(chunks) {
         ? `<div class="chunk-signature">${escHtml(ch.signature)}</div>`
         : "";
 
-      const expandedByDefault = i === 0;
+      const expandedByDefault = false;
       return `
         <article class="chunk-card" id="chunk-card-${ch.citation_index}" data-cite-card="${ch.citation_index}">
           <div class="chunk-head">
