@@ -94,6 +94,84 @@ def extract_git_url_and_question(message: str) -> tuple[str | None, str | None, 
     return clone_url, slug, remainder
 
 
+def _detect_windows_os_proxy() -> tuple[str | None, bool]:
+    """
+    Read the user's OS-configured proxy from Windows Internet Settings when env vars are unset.
+    Returns (proxy_url, prefer_first) where prefer_first=True when ProxyEnable=1 or a PAC AutoConfigURL is active.
+    """
+    if os.name != "nt":
+        return None, False
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ) as key:
+            def _read(name: str, default=None):
+                try:
+                    val, _ = winreg.QueryValueEx(key, name)
+                    return val
+                except OSError:
+                    return default
+
+            raw = str(_read("ProxyServer", "") or "").strip()
+            if not raw:
+                return None, False
+            if "=" in raw:
+                mapping = dict(part.split("=", 1) for part in raw.split(";") if "=" in part)
+                raw = (mapping.get("https") or mapping.get("http") or "").strip()
+            if raw and "://" not in raw:
+                raw = f"http://{raw}"
+            enabled = bool(_read("ProxyEnable", 0))
+            has_pac = bool(str(_read("AutoConfigURL", "") or "").strip())
+            return (raw or None), (enabled or has_pac)
+    except Exception:
+        return None, False
+
+
+def _run_git_clone(clone_url: str, target_dir: Path) -> subprocess.CompletedProcess:
+    """Run shallow git clone, honoring env/.env proxies and falling back cleanly between OS proxy and direct."""
+    cmd = ["git", "clone", "--depth", "1", "--no-tags", "--single-branch", clone_url, str(target_dir)]
+    base_env = os.environ.copy()
+    has_explicit_proxy = any(base_env.get(k) for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"))
+
+    if has_explicit_proxy:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=base_env)
+
+    os_proxy, prefer_proxy = _detect_windows_os_proxy()
+
+    def _with_proxy(proxy_url: str) -> dict[str, str]:
+        e = base_env.copy()
+        e["HTTPS_PROXY"] = proxy_url
+        e["HTTP_PROXY"] = proxy_url
+        e.setdefault("NO_PROXY", "localhost,127.0.0.1,::1")
+        return e
+
+    attempts: list[dict[str, str]] = []
+    if os_proxy and prefer_proxy:
+        attempts = [_with_proxy(os_proxy), base_env]
+    elif os_proxy:
+        attempts = [base_env, _with_proxy(os_proxy)]
+    else:
+        attempts = [base_env]
+
+    last_proc = None
+    for idx, env_try in enumerate(attempts):
+        if idx > 0 and target_dir.exists():
+            shutil.rmtree(target_dir, onerror=_handle_remove_readonly)
+            target_dir.mkdir(parents=True, exist_ok=True)
+        last_proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env_try)
+        if last_proc.returncode == 0:
+            return last_proc
+        err = (last_proc.stderr or "") + (last_proc.stdout or "")
+        # Only retry on network/proxy connectivity failures, not 404/auth errors
+        if not any(tok in err for tok in ("Failed to connect", "Could not resolve", "proxy", "timed out")):
+            return last_proc
+    assert last_proc is not None
+    return last_proc
+
+
 def _infer_priority_paths(repo_path: Path, explicit: list[str] | None) -> list[str]:
     if explicit:
         return explicit
@@ -236,15 +314,13 @@ class RepositoryManager:
                 if is_remote:
                     report(f"Cloning {clone_url} into ephemeral temp directory...")
                     temp_clone = Path(tempfile.mkdtemp(prefix="ast_rag_ephemeral_"))
-                    proc = subprocess.run(
-                        ["git", "clone", "--depth", "1", "--no-tags", "--single-branch", clone_url, str(temp_clone)],
-                        capture_output=True,
-                        text=True,
-                        timeout=300,
-                    )
+                    proc = _run_git_clone(clone_url, temp_clone)
                     if proc.returncode != 0:
                         err_msg = (proc.stderr or proc.stdout or "git clone failed").strip()
-                        raise RuntimeError(f"Failed to clone {clone_url}: {err_msg}")
+                        hint = ""
+                        if "Failed to connect" in err_msg or "Could not resolve host" in err_msg:
+                            hint = " (Tip: if you are behind a corporate proxy, set HTTPS_PROXY in .env or git config --global http.proxy)"
+                        raise RuntimeError(f"Failed to clone {clone_url}: {err_msg}{hint}")
                     scan_path = temp_clone
                 else:
                     scan_path = Path(clone_url)
