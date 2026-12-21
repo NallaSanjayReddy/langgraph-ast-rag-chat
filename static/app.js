@@ -40,15 +40,27 @@ function escHtml(str) {
  */
 function renderMarkdown(md) {
   const codeBlocks = [];
-  let text = String(md || "").replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
+  let text = String(md || "").replace(/```([^\r\n]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
     const idx = codeBlocks.length;
-    codeBlocks.push(`<pre><code class="lang-${escHtml(lang)}">${escHtml(code.trimEnd())}</code></pre>`);
+    codeBlocks.push(`<pre><code class="lang-${escHtml(lang.trim())}">${escHtml(code.trimEnd())}</code></pre>`);
     return `@@CODEBLOCK_${idx}@@`;
   });
 
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
   const out = [];
   let inList = false;
+  let openLi = false;
+
+  const closeList = () => {
+    if (openLi) {
+      out.push("</li>");
+      openLi = false;
+    }
+    if (inList) {
+      out.push("</ul>");
+      inList = false;
+    }
+  };
 
   const formatInline = (line) => {
     let s = escHtml(line);
@@ -63,51 +75,40 @@ function renderMarkdown(md) {
   for (const rawLine of lines) {
     const line = rawLine.trimEnd();
     if (/^@@CODEBLOCK_\d+@@$/.test(line.trim())) {
-      if (inList) {
-        out.push("</ul>");
-        inList = false;
-      }
+      closeList();
       out.push(line.trim());
       continue;
     }
     if (line.startsWith("### ")) {
-      if (inList) {
-        out.push("</ul>");
-        inList = false;
-      }
+      closeList();
       out.push(`<h3>${formatInline(line.slice(4))}</h3>`);
     } else if (line.startsWith("## ")) {
-      if (inList) {
-        out.push("</ul>");
-        inList = false;
-      }
+      closeList();
       out.push(`<h3>${formatInline(line.slice(3))}</h3>`);
     } else if (line.startsWith("> ")) {
-      if (inList) {
-        out.push("</ul>");
-        inList = false;
-      }
+      closeList();
       out.push(`<blockquote>${formatInline(line.slice(2))}</blockquote>`);
     } else if (line.startsWith("- ") || line.startsWith("* ")) {
       if (!inList) {
         out.push("<ul>");
         inList = true;
       }
-      out.push(`<li>${formatInline(line.slice(2))}</li>`);
+      if (openLi) {
+        out.push("</li>");
+      }
+      out.push(`<li><div>${formatInline(line.slice(2))}</div>`);
+      openLi = true;
+    } else if (inList && openLi && /^\s{2,}\S/.test(rawLine)) {
+      // Keep indented continuation lines (e.g. Signature & docstring) inside the function bullet
+      out.push(`<div class="li-sub">${formatInline(line.trim())}</div>`);
     } else if (line.trim() === "") {
-      if (inList) {
-        out.push("</ul>");
-        inList = false;
-      }
+      closeList();
     } else {
-      if (inList) {
-        out.push("</ul>");
-        inList = false;
-      }
+      closeList();
       out.push(`<p>${formatInline(line)}</p>`);
     }
   }
-  if (inList) out.push("</ul>");
+  closeList();
 
   let html = out.join("\n");
   codeBlocks.forEach((block, idx) => {
@@ -374,12 +375,16 @@ function renderRetrievedChunks(chunks) {
         .split("\n")
         .map(
           (line, idx) =>
-            `<div class="code-line"><span class="line-no">${ch.start_line + idx}</span><span>${escHtml(line)}</span></div>`
+            `<div class="code-line"><span class="line-no">${ch.start_line + idx}</span><span class="code-text">${escHtml(line) || " "}</span></div>`
         )
         .join("");
 
       const ghLink = ch.github_url
         ? `<a href="${escHtml(ch.github_url)}" target="_blank" rel="noopener noreferrer">GitHub</a>`
+        : "";
+
+      const signatureBlock = ch.signature
+        ? `<div class="chunk-signature">${escHtml(ch.signature)}</div>`
         : "";
 
       const expandedByDefault = i === 0;
@@ -389,10 +394,11 @@ function renderRetrievedChunks(chunks) {
             <div class="chunk-title-row">
               <div class="chunk-id-wrap">
                 <span class="chunk-num">[${ch.citation_index}]</span>
-                <span class="chunk-name" title="${escHtml(ch.chunk_id)}">${escHtml(ch.name)}</span>
+                <span class="chunk-name" title="${escHtml(ch.chunk_id)}">${escHtml(ch.chunk_id)}</span>
               </div>
               <span class="kind-tag">${escHtml(ch.kind)}</span>
             </div>
+            ${signatureBlock}
             <div class="chunk-file-row">
               <span title="${escHtml(ch.file)}">${escHtml(ch.file)}:L${ch.start_line}-L${ch.end_line}</span>
               ${ghLink}
