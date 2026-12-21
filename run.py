@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def _reexec_in_venv_if_available() -> None:
-    """If invoked with global Python while a local .venv exists, re-run seamlessly inside .venv."""
+    """If invoked with global Python while a local .venv exists, re-run cleanly inside .venv."""
     candidates = [
         ROOT / ".venv" / "Scripts" / "python.exe",
         ROOT / ".venv" / "bin" / "python",
@@ -19,7 +19,16 @@ def _reexec_in_venv_if_available() -> None:
     current = Path(sys.executable).resolve()
     for venv_py in candidates:
         if venv_py.exists() and venv_py.resolve() != current:
-            raise SystemExit(subprocess.call([str(venv_py), str(Path(__file__).resolve()), *sys.argv[1:]]))
+            proc = subprocess.Popen([str(venv_py), str(Path(__file__).resolve()), *sys.argv[1:]])
+            try:
+                raise SystemExit(proc.wait())
+            except KeyboardInterrupt:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise SystemExit(0) from None
 
 
 try:
@@ -48,8 +57,17 @@ def main() -> None:
             stream.reconfigure(line_buffering=True)
     host = os.environ.get("APP_HOST", "127.0.0.1")
     port = int(os.environ.get("APP_PORT", "8000"))
+    reload_enabled = os.environ.get("APP_RELOAD", "1").strip().lower() not in ("0", "false", "no")
     print(f"\n  LangGraph AST RAG Chat running at http://{host}:{port}\n", flush=True)
-    uvicorn.run("app.main:create_app", factory=True, host=host, port=port, reload=False, log_level="info")
+    uvicorn.run(
+        "app.main:create_app",
+        factory=True,
+        host=host,
+        port=port,
+        reload=reload_enabled,
+        reload_dirs=[str(ROOT / "app")] if reload_enabled else None,
+        log_level="info",
+    )
 
 
 if __name__ == "__main__":

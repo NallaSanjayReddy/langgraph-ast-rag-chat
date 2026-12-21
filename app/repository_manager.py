@@ -130,42 +130,67 @@ def _detect_windows_os_proxy() -> tuple[str | None, bool]:
         return None, False
 
 
-def _run_git_clone(clone_url: str, target_dir: Path) -> subprocess.CompletedProcess:
+def _run_git_clone(
+    clone_url: str,
+    target_dir: Path,
+    progress_cb: Callable[[str], None] | None = None,
+) -> subprocess.CompletedProcess:
     """Run shallow git clone, honoring env/.env proxies and falling back cleanly between OS proxy and direct."""
-    cmd = ["git", "clone", "--depth", "1", "--no-tags", "--single-branch", clone_url, str(target_dir)]
+    base_args = ["clone", "--depth", "1", "--no-tags", "--single-branch", clone_url, str(target_dir)]
     base_env = os.environ.copy()
-    has_explicit_proxy = any(base_env.get(k) for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"))
+    explicit_proxy = (
+        base_env.get("HTTPS_PROXY")
+        or base_env.get("https_proxy")
+        or base_env.get("HTTP_PROXY")
+        or base_env.get("http_proxy")
+        or ""
+    ).strip()
 
-    if has_explicit_proxy:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=base_env)
+    def _build_cmd_and_env(proxy_url: str | None) -> tuple[list[str], dict[str, str]]:
+        e = base_env.copy()
+        if proxy_url:
+            e["HTTPS_PROXY"] = proxy_url
+            e["HTTP_PROXY"] = proxy_url
+            e["https_proxy"] = proxy_url
+            e["http_proxy"] = proxy_url
+            e.setdefault("NO_PROXY", "localhost,127.0.0.1,::1")
+            cmd = ["git", "-c", f"http.proxy={proxy_url}", "-c", f"https.proxy={proxy_url}", *base_args]
+        else:
+            for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+                e.pop(k, None)
+            cmd = ["git", *base_args]
+        return cmd, e
+
+    if explicit_proxy:
+        cmd, env = _build_cmd_and_env(explicit_proxy)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)
 
     os_proxy, prefer_proxy = _detect_windows_os_proxy()
 
-    def _with_proxy(proxy_url: str) -> dict[str, str]:
-        e = base_env.copy()
-        e["HTTPS_PROXY"] = proxy_url
-        e["HTTP_PROXY"] = proxy_url
-        e.setdefault("NO_PROXY", "localhost,127.0.0.1,::1")
-        return e
-
-    attempts: list[dict[str, str]] = []
+    attempts: list[tuple[str | None, str]] = []
     if os_proxy and prefer_proxy:
-        attempts = [_with_proxy(os_proxy), base_env]
+        attempts = [(os_proxy, "system proxy"), (None, "direct connection")]
     elif os_proxy:
-        attempts = [base_env, _with_proxy(os_proxy)]
+        attempts = [(None, "direct connection"), (os_proxy, "system proxy")]
     else:
-        attempts = [base_env]
+        attempts = [(None, "direct connection")]
 
     last_proc = None
-    for idx, env_try in enumerate(attempts):
-        if idx > 0 and target_dir.exists():
-            shutil.rmtree(target_dir, onerror=_handle_remove_readonly)
-            target_dir.mkdir(parents=True, exist_ok=True)
+    for idx, (proxy_try, label) in enumerate(attempts):
+        if idx > 0:
+            if progress_cb:
+                progress_cb(f"Retrying clone of {clone_url} via {label}...")
+            if target_dir.exists():
+                shutil.rmtree(target_dir, onerror=_handle_remove_readonly)
+                target_dir.mkdir(parents=True, exist_ok=True)
+        elif proxy_try and progress_cb:
+            progress_cb(f"Cloning {clone_url} via {label}...")
+
+        cmd, env_try = _build_cmd_and_env(proxy_try)
         last_proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env_try)
         if last_proc.returncode == 0:
             return last_proc
         err = (last_proc.stderr or "") + (last_proc.stdout or "")
-        # Only retry on network/proxy connectivity failures, not 404/auth errors
         if not any(tok in err for tok in ("Failed to connect", "Could not resolve", "proxy", "timed out")):
             return last_proc
     assert last_proc is not None
@@ -314,7 +339,7 @@ class RepositoryManager:
                 if is_remote:
                     report(f"Cloning {clone_url} into ephemeral temp directory...")
                     temp_clone = Path(tempfile.mkdtemp(prefix="ast_rag_ephemeral_"))
-                    proc = _run_git_clone(clone_url, temp_clone)
+                    proc = _run_git_clone(clone_url, temp_clone, progress_cb=report)
                     if proc.returncode != 0:
                         err_msg = (proc.stderr or proc.stdout or "git clone failed").strip()
                         hint = ""

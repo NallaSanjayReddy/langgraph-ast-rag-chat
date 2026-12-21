@@ -273,7 +273,7 @@ def test_ephemeral_git_clone_is_deleted_immediately(tmp_path: Path, monkeypatch)
     real_run = subprocess.run
 
     def fake_clone(cmd, *args, **kwargs):
-        if len(cmd) >= 2 and cmd[0] == "git" and cmd[1] == "clone":
+        if cmd and cmd[0] == "git" and "clone" in cmd:
             cmd = [c if not c.startswith("https://github.com/example/mini-lg") else str(origin) for c in cmd]
         return real_run(cmd, *args, **kwargs)
 

@@ -127,7 +127,7 @@ def test_chat_with_inline_git_url_clones_ephemerally_and_excludes_repo_from_prom
         return p
 
     def intercept_clone(cmd, *args, **kwargs):
-        if len(cmd) >= 2 and cmd[0] == "git" and cmd[1] == "clone":
+        if cmd and cmd[0] == "git" and "clone" in cmd:
             cmd = [c if not c.startswith("https://github.com/demo/inline-lg") else str(origin) for c in cmd]
         return real_run(cmd, *args, **kwargs)
 
