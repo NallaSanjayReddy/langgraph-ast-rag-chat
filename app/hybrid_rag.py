@@ -440,7 +440,7 @@ class HybridRAGEngine:
                 lines.append(f"# Callers: {', '.join(ch.callers[:4])}")
             if ch.callees:
                 lines.append(f"# Callees: {', '.join(ch.callees[:4])}")
-            lines.append(ch.code[:2200])
+            lines.append(ch.code[:6000])
         lines.append("\n<<<STATIC_KV_PREFIX_END>>>")
         lines.append(f"<<<DYNAMIC_QUERY_SUFFIX>>>\nQuestion: {query}")
         return "\n".join(lines)

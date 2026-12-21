@@ -80,7 +80,7 @@ class StateGraph:
         self.edges.append((source, path_fn))
         return self
 
-    def compile(self, checkpointer=None) -> CompiledStateGraph:
+    def compile(self, checkpointer=None, *, interrupt_before=None, debug: bool = False) -> CompiledStateGraph:
         """Compile the StateGraph into an executable CompiledStateGraph backed by Pregel."""
         return CompiledStateGraph(nodes=self.nodes, channels={}, checkpointer=checkpointer)
 ''',
@@ -220,10 +220,16 @@ def test_hybrid_ast_bm25_qdrant_pipeline_and_prompt_isolation(tmp_path: Path):
         assert vec_chunks
         assert any(c.scores.vector_score > 0 for c in vec_chunks)
 
-        # 5. Verify AST symbol card contains inheritance + test traceability
+        # 5. Verify AST symbol card contains inheritance + full kwonly signature
         card = engine.get_symbol_card("mini-langgraph", "CompiledStateGraph")
         assert card is not None
         assert any("Pregel" in s for s in card["super_types"])
+
+        compile_card = engine.get_symbol_card("mini-langgraph", "compile")
+        assert compile_card is not None
+        assert "interrupt_before" in compile_card["signature"]
+        assert "debug: bool=False" in compile_card["signature"]
+        assert "CompiledStateGraph(nodes=self.nodes" in compile_card["code"]
     finally:
         vstore.close()
 

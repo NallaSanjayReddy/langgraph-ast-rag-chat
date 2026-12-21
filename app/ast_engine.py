@@ -252,7 +252,7 @@ def extract_rationale_notes(lines: list[str], start_line: int, end_line: int) ->
     return notes
 
 
-def _clean_docstring(raw: str, max_chars: int = 600) -> str:
+def _clean_docstring(raw: str, max_chars: int = 2000) -> str:
     if not raw:
         return ""
     cleaned = re.sub(r"\n{3,}", "\n\n", raw.strip())
@@ -322,17 +322,23 @@ def parse_python_file(rel_path: str, source: str, is_test: bool):
                 fid = f"{parent_id}.{node.name}" if parent_id else f"{mod_id}.{node.name}"
                 s_ln, e_ln = node.lineno, getattr(node, "end_lineno", node.lineno)
                 code_slice = "\n".join(lines[s_ln - 1 : e_ln])
-                args_str, p_types = [], []
-                for a in node.args.args:
+                p_types = []
+                all_arg_nodes = list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs)
+                if node.args.vararg:
+                    all_arg_nodes.append(node.args.vararg)
+                if node.args.kwarg:
+                    all_arg_nodes.append(node.args.kwarg)
+                for a in all_arg_nodes:
                     t_ann = get_ann(a.annotation)
                     if t_ann:
                         p_types.append(t_ann)
-                        args_str.append(f"{a.arg}: {t_ann}")
-                    else:
-                        args_str.append(a.arg)
+                try:
+                    params_str = ast.unparse(node.args)
+                except Exception:
+                    params_str = ", ".join(a.arg for a in all_arg_nodes)
                 ret_t = get_ann(node.returns)
                 prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
-                sig = f"{prefix} {node.name}({', '.join(args_str)})" + (f" -> {ret_t}" if ret_t else "")
+                sig = f"{prefix} {node.name}({params_str})" + (f" -> {ret_t}" if ret_t else "")
                 doc = _clean_docstring(ast.get_docstring(node) or "")
                 symbols.append({
                     "id": fid, "name": node.name, "kind": "method" if parent_class else "function",
@@ -841,10 +847,10 @@ def build_full_rag_index(
             "type_definitions": type_defs.get(s["id"], []),
             "references_count": len(references.get(s["id"], [])),
             "tests": test_map.get(s["id"], [])[:8],
-            "is_test": s["is_test"], "code": s["code"][:4500],
+            "is_test": s["is_test"], "code": s["code"],
         }
         ch["nlp_text"] = build_nlp_text(ch)
-        ch["code_text"] = ch["code"]
+        ch["code_text"] = s["code"][:4500]
         chunks.append(ch)
 
     if cur_page["chunks"]:

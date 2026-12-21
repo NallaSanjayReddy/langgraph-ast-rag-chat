@@ -371,8 +371,8 @@ function renderRetrievedChunks(chunks) {
         );
       }
 
-      const numberedCode = ch.code
-        .split("\n")
+      const codeLines = ch.code.split("\n");
+      const numberedCode = codeLines
         .map(
           (line, idx) =>
             `<div class="code-line"><span class="line-no">${ch.start_line + idx}</span><span class="code-text">${escHtml(line) || " "}</span></div>`
@@ -408,10 +408,13 @@ function renderRetrievedChunks(chunks) {
             ${vecBadge}${bm25Badge}${astBadge}${expandedBadge}${kvBadge}
           </div>
           ${astMetaLines.length ? `<div class="chunk-ast-meta">${astMetaLines.join("")}</div>` : ""}
-          <button type="button" class="chunk-code-toggle" data-toggle-code="${ch.citation_index}">
-            <span>${expandedByDefault ? "Hide source code" : "Show source code"}</span>
-            <span>${ch.end_line - ch.start_line + 1} lines</span>
-          </button>
+          <div class="chunk-code-actions">
+            <button type="button" class="chunk-code-toggle" data-toggle-code="${ch.citation_index}">
+              <span>${expandedByDefault ? "Hide source code" : "Show full source code"}</span>
+              <span>${codeLines.length} lines</span>
+            </button>
+            <button type="button" class="chunk-expand-btn" data-fullview-code="${ch.citation_index}">Full view</button>
+          </div>
           <div class="chunk-code-box ${expandedByDefault ? "" : "hidden"}" id="chunk-code-${ch.citation_index}">
             ${numberedCode}
           </div>
@@ -425,7 +428,28 @@ function renderRetrievedChunks(chunks) {
       const idx = btn.dataset.toggleCode;
       const box = $(`chunk-code-${idx}`);
       const isHidden = box.classList.toggle("hidden");
-      btn.querySelector("span").textContent = isHidden ? "Show source code" : "Hide source code";
+      btn.querySelector("span").textContent = isHidden ? "Show full source code" : "Hide source code";
+    });
+  });
+
+  pane.querySelectorAll("[data-fullview-code]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cite = Number(btn.dataset.fullviewCode);
+      const ch = state.lastChunks.find((x) => x.citation_index === cite);
+      if (!ch) return;
+      $("codeModalTitle").textContent = `[${ch.citation_index}] ${ch.chunk_id}`;
+      $("codeModalMeta").innerHTML = `
+        <div>${escHtml(ch.file)}:L${ch.start_line}-L${ch.end_line} (${ch.code.split("\n").length} lines · ${escHtml(ch.kind)})</div>
+        ${ch.signature ? `<div class="chunk-signature">${escHtml(ch.signature)}</div>` : ""}
+      `;
+      $("codeModalBody").innerHTML = ch.code
+        .split("\n")
+        .map(
+          (line, idx) =>
+            `<div class="code-line"><span class="line-no">${ch.start_line + idx}</span><span class="code-text">${escHtml(line) || " "}</span></div>`
+        )
+        .join("");
+      openModal("codeModal");
     });
   });
 }
