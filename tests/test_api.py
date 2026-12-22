@@ -175,3 +175,186 @@ def test_chat_with_inline_git_url_clones_ephemerally_and_excludes_repo_from_prom
         assert body2["kv_packet_preview"] == ""
         assert body2["chunks"] == []
 
+        # 3. SSE stream with URL-only (reuses existing repo with progress_cb)
+        with client.stream(
+            "POST",
+            "/api/chat/stream",
+            json={"question": "https://github.com/demo/inline-lg"},
+        ) as s_url_only:
+            assert s_url_only.status_code == 200
+            raw_url = "".join(s_url_only.iter_text())
+            assert "event: status" in raw_url
+            assert "event: repo_indexed" in raw_url
+            assert "event: done" in raw_url
+
+        # 4. SSE stream with force_reindex + question emits index_ms and retrieval
+        with client.stream(
+            "POST",
+            "/api/chat/stream",
+            json={
+                "question": "https://github.com/demo/inline-lg How does StateGraph compile?",
+                "force_reindex": True,
+                "top_k": 3,
+            },
+        ) as s_reindex:
+            assert s_reindex.status_code == 200
+            raw_re = "".join(s_reindex.iter_text())
+            assert "index_ms" in raw_re
+            assert "event: retrieval" in raw_re
+
+
+def test_api_error_paths_crud_jobs_settings_and_stream_edge_cases(tmp_path: Path, monkeypatch):
+    """Cover 404/400 error paths, repo CRUD, background jobs, all settings fields, SSE errors, and lazy app."""
+    import queue
+    import time
+    import app.main as main_mod
+
+    # 1. Empty server (zero indexed repos)
+    empty_settings = Settings(data_dir=tmp_path / "empty_data", embedding_dim=64, llm_provider="grounded")
+    empty_app = create_app(custom_settings=empty_settings)
+    with TestClient(empty_app) as client:
+        # Chat with no repo indexed -> 400
+        r_no_repo = client.post("/api/chat", json={"question": "How does Pregel work?"})
+        assert r_no_repo.status_code == 400
+
+        # SSE stream with no repo indexed -> emits error event
+        with client.stream("POST", "/api/chat/stream", json={"question": "How does Pregel work?"}) as s_err:
+            assert s_err.status_code == 200
+            assert "event: error" in "".join(s_err.iter_text())
+
+        # Missing repo / job / search / symbol -> 404
+        assert client.get("/api/repos/nope").status_code == 404
+        assert client.delete("/api/repos/nope").status_code == 404
+        assert client.get("/api/jobs/missing-job").status_code == 404
+        assert client.post("/api/search", json={"query": "x", "repo": "nope"}).status_code == 404
+        assert client.get("/api/repos/nope/symbol", params={"q": "x"}).status_code == 404
+
+        # Start background index via API and poll job endpoint
+        sample_repo = _make_sample_langgraph_like_repo(tmp_path / "api_bg_src")
+        r_start = client.post(
+            "/api/repos/index",
+            json={"repo_url": str(sample_repo), "repo_name": "bg-api", "embedding_dim": 64},
+        )
+        assert r_start.status_code == 200
+        job_id = r_start.json()["job_id"]
+        for _ in range(100):
+            r_job = client.get(f"/api/jobs/{job_id}")
+            assert r_job.status_code == 200
+            if r_job.json()["status"] == "completed":
+                break
+            time.sleep(0.05)
+        assert r_job.json()["status"] == "completed"
+
+        # Get repo 200, symbol missing 404, unknown repo in chat falls back to first repo
+        assert client.get("/api/repos/bg-api").status_code == 200
+        assert client.get("/api/repos/bg-api/symbol", params={"q": "NonExistentXYZ"}).status_code == 404
+        r_fallback = client.post("/api/chat", json={"question": "StateGraph", "repo": "unknown-slug", "top_k": 2})
+        assert r_fallback.status_code == 200
+        assert r_fallback.json()["repo"] == "bg-api"
+
+        # Unexpected exception during repo resolution in /api/chat -> 400
+        monkeypatch.setattr(empty_app.state.repo_manager, "find_by_url", lambda url: (_ for _ in ()).throw(RuntimeError("boom")))
+        r_boom = client.post("/api/chat", json={"question": "https://github.com/org/x hi"})
+        assert r_boom.status_code == 400
+        assert "boom" in r_boom.json()["detail"]
+
+        # Update ALL settings fields
+        r_all_set = client.post(
+            "/api/settings",
+            json={
+                "llm_provider": "auto",
+                "llm_model": "gpt-4o",
+                "openai_api_key": "sk-1",
+                "openai_base_url": "https://custom.openai.local/v1/",
+                "gemini_api_key": "gem-1",
+                "anthropic_api_key": "ant-1",
+                "ollama_host": "http://localhost:11435/",
+            },
+        )
+        assert r_all_set.status_code == 200
+        s_body = r_all_set.json()
+        assert s_body["openai_configured"] is True
+        assert s_body["gemini_configured"] is True
+        assert s_body["anthropic_configured"] is True
+        assert s_body["openai_base_url"] == "https://custom.openai.local/v1"
+        assert s_body["ollama_host"] == "http://localhost:11435"
+
+        # Delete existing repo -> 200
+        r_del = client.delete("/api/repos/bg-api")
+        assert r_del.status_code == 200
+        assert r_del.json() == {"deleted": "bg-api"}
+
+    # 2. Missing static/index.html -> 404 & lifespan warm-load exception swallowed
+    monkeypatch.setattr(main_mod, "STATIC_DIR", tmp_path / "missing_static")
+    s_warm = Settings(data_dir=tmp_path / "warm_data", embedding_dim=64)
+    warm_app = create_app(custom_settings=s_warm)
+    monkeypatch.setattr(warm_app.state.repo_manager, "list_repos", lambda: (_ for _ in ()).throw(RuntimeError("warm err")))
+    with TestClient(warm_app) as client2:
+        assert client2.get("/").status_code == 404
+        time.sleep(0.05)  # allow background warm-load thread to exercise except branch
+
+    # 3. SSE keepalive & worker exiting without putting result (patch ONLY app.main.queue.Queue, never global queue.Queue!)
+    s_sse = Settings(data_dir=tmp_path / "sse_data", embedding_dim=64)
+    sse_app = create_app(custom_settings=s_sse)
+    sse_repo = _make_sample_langgraph_like_repo(tmp_path / "sse_src")
+    sse_app.state.repo_manager.index_repository(str(sse_repo), repo_name="sse-repo")
+
+    real_queue_cls = queue.Queue
+    state_flag = {"raised_once": False}
+
+    class KeepaliveOnceQueue(real_queue_cls):
+        def get(self, *args, **kwargs):
+            if not state_flag["raised_once"]:
+                state_flag["raised_once"] = True
+                raise queue.Empty()
+            return super().get(*args, **kwargs)
+
+    class AlwaysEmptyQueue(real_queue_cls):
+        def get(self, *args, **kwargs):
+            raise queue.Empty()
+
+    with TestClient(sse_app) as client3:
+        orig_is_indexed = sse_app.state.repo_manager.is_indexed
+
+        def delayed_is_indexed(name):
+            time.sleep(0.08)
+            return orig_is_indexed(name)
+
+        monkeypatch.setattr(sse_app.state.repo_manager, "is_indexed", delayed_is_indexed)
+        monkeypatch.setattr(main_mod.queue, "Queue", KeepaliveOnceQueue)
+        with client3.stream("POST", "/api/chat/stream", json={"question": "StateGraph", "repo": "sse-repo", "top_k": 2}) as s_ka:
+            raw_ka = "".join(s_ka.iter_text())
+            assert ": keepalive" in raw_ka
+            assert "event: done" in raw_ka
+
+        # Now simulate worker dying without writing to queue (resolved_payload is None)
+        class SilentDeadThread:
+            def __init__(self, target=None, daemon=None):
+                pass
+
+            def start(self):
+                pass
+
+            def is_alive(self):
+                return False
+
+        monkeypatch.setattr(main_mod.threading, "Thread", SilentDeadThread)
+        monkeypatch.setattr(main_mod.queue, "Queue", AlwaysEmptyQueue)
+        with client3.stream("POST", "/api/chat/stream", json={"question": "StateGraph", "repo": "sse-repo"}) as s_dead:
+            raw_dead = "".join(s_dead.iter_text())
+            assert "stopped unexpectedly" in raw_dead
+
+    # 4. Module-level lazy __getattr__("app") and AttributeError for unknown name
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "lazy_data"))
+    monkeypatch.setattr(main_mod, "_DEFAULT_APP", None)
+    lazy_app = main_mod.__getattr__("app")
+    assert lazy_app is main_mod.__getattr__("app")
+    lazy_app.state.vector_store.close()
+    monkeypatch.setattr(main_mod, "_DEFAULT_APP", None)
+    try:
+        main_mod.__getattr__("nonexistent_symbol")
+        assert False, "Expected AttributeError"
+    except AttributeError:
+        pass
+
+

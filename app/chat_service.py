@@ -223,15 +223,12 @@ class ChatService:
             if provider == "anthropic":
                 answer = self._call_anthropic(base_url, api_key, model, clean_history, user_payload)
                 return answer, "anthropic", model
-            if provider == "ollama":
-                answer = self._call_ollama(base_url, model, clean_history, user_payload)
-                return answer, "ollama", model
+            answer = self._call_ollama(base_url, model, clean_history, user_payload)
+            return answer, "ollama", model
         except Exception as exc:
             fallback = synthesize_grounded_answer(question, repo_name, chunks, mode)
             notice = f"> **Provider fallback (`{provider}` error: `{exc}`):** Falling back to local Grounded AST Synthesis.\n\n"
             return notice + fallback, f"grounded (fallback from {provider})", model
-
-        return synthesize_grounded_answer(question, repo_name, chunks, mode), "grounded", model
 
     def stream_tokens(self, answer: str) -> Iterator[str]:
         """Yield clean line-sized chunks for responsive, low-overhead SSE streaming."""

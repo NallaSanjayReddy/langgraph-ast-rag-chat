@@ -511,8 +511,6 @@ def detect_communities(
             if not nbrs:
                 continue
             counts = Counter(labels[nb] for nb in nbrs if nb in labels)
-            if not counts:
-                continue
             best_label = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
             if best_label != labels[nid]:
                 labels[nid] = best_label

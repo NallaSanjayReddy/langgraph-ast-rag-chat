@@ -5,6 +5,7 @@
   <img src="https://img.shields.io/badge/FastAPI-SSE%20Streaming-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/Vector%20DB-Qdrant%20Dual%20Vectors-DC244C" alt="Qdrant Vector DB" />
   <img src="https://img.shields.io/badge/Lexical-SQLite%20FTS5%20BM25-003B57?logo=sqlite&logoColor=white" alt="SQLite FTS5 BM25" />
+  <img src="https://img.shields.io/badge/Coverage-100%25-brightgreen" alt="100% Test Coverage" />
   <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" />
 </p>
 
@@ -212,8 +213,15 @@ langgraph-ast-rag-chat/
 ├── scripts/
 │   └── index_langgraph.py     # CLI ephemeral repository indexer
 ├── tests/
+│   ├── test_api.py
 │   ├── test_ast_and_hybrid_rag.py
-│   └── test_api.py
+│   ├── test_ast_engine.py
+│   ├── test_bm25_store.py
+│   ├── test_chat_service.py
+│   ├── test_config.py
+│   ├── test_hybrid_rag.py
+│   ├── test_repository_manager.py
+│   └── test_vector_store.py
 ├── assets/
 │   ├── ui-hybrid-chat-and-chunks.png
 │   └── ui-ast-graph-and-code.png
@@ -226,7 +234,9 @@ langgraph-ast-rag-chat/
 
 ---
 
-## Running Tests
+## Running Tests (100% Coverage Gate)
+
+`pyproject.toml` and GitHub Actions CI enforce `--cov=app --cov-fail-under=100`:
 
 ```bash
 pytest -v
