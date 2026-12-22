@@ -63,12 +63,20 @@ function renderMarkdown(md) {
   };
 
   const formatInline = (line) => {
-    let s = escHtml(line);
-    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    // Protect inline `code` spans first so Python * / **kwargs aren't parsed as italic/bold
+    const inlineCodes = [];
+    let s = escHtml(line).replace(/`([^`]+)`/g, (_, code) => {
+      const idx = inlineCodes.length;
+      inlineCodes.push(`<code>${code}</code>`);
+      return `@@INLINECODE_${idx}@@`;
+    });
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
     // Turn citation markers like [1] into clickable inspector jump buttons
     s = s.replace(/\[(\d{1,2})\](?!\()/g, '<button type="button" class="cite-pill" data-cite="$1">[$1]</button>');
+    inlineCodes.forEach((htmlCode, idx) => {
+      s = s.replace(`@@INLINECODE_${idx}@@`, htmlCode);
+    });
     return s;
   };
 
